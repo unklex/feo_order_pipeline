@@ -1,94 +1,120 @@
-# ФЭО: заказы ФГИС ОПВК → MySQL → Битрикс24
+# ФЭО: ФГИС ОПВК orders → MySQL → Bitrix24
 
-Выгружает заказы на транспортирование из ФГИС ОПВК (gisopvk.ru), хранит их в MySQL (`fgis_feo`)
-и создаёт/заполняет/обновляет карточки смарт-процесса ФЭО (137) в Битрикс24.
+Downloads waste-transportation orders from ФГИС ОПВК (gisopvk.ru), stores them in MySQL (database `fgis_feo`)
+and creates, fills and updates cards of the ФЭО smart process (entity type 137) in Bitrix24.
+It also has read-only tools for the ФГИС API: an API structure probe, a telemetry download and list exports.
 
-## Установка
+## Setup
 
-Зависимости ставит [uv](https://docs.astral.sh/uv/) (`pyproject.toml` + точные версии в `uv.lock`):
+Dependencies are managed by [uv](https://docs.astral.sh/uv/) (`pyproject.toml` + pinned versions in `uv.lock`):
 
 ```powershell
 git clone https://github.com/unklex/feo_order_pipeline.git
 cd feo_order_pipeline
-uv sync                       # создаст .venv и поставит пакеты (при необходимости и Python 3.13)
-Copy-Item .env.example .env   # затем заполнить .env
+uv sync                       # creates .venv and installs packages (and Python 3.13 if needed)
+Copy-Item .env.example .env   # then fill in .env
 ```
 
-После `git pull` достаточно снова выполнить `uv sync`. Новый пакет: `uv add <пакет>` (обновит
-`pyproject.toml` и `uv.lock` — их коммитить). Нужен Google Chrome (вход на gisopvk.ru).
-Во внутренней сети: `DB_USE_SSH=0`, `DB_HOST=<внутренний IP сервера БД>`; снаружи — `DB_USE_SSH=1` и `SSH_*`.
+After a `git pull`, run `uv sync` again. To add a package: `uv add <package>` (updates `pyproject.toml` and
+`uv.lock`; commit both). Google Chrome is required (login to gisopvk.ru goes through Selenium).
 
-## Работа через UI
+Database access: inside the internal network set `DB_USE_SSH=0` and `DB_HOST=<internal IP of the DB server>`;
+from outside, `DB_USE_SSH=1` plus the `SSH_*` variables. The statuses step (`update_orders_daily.py`) uses the
+second gateway `SSH_ALT_*`. All variables are described in `.env.example`.
+
+## Running the UI
 
 ```powershell
 uv run streamlit run app.py
 ```
 
-Откроется http://localhost:8501:
+It opens http://localhost:8501 (bound to 127.0.0.1 only, see `.streamlit/config.toml`). Tabs:
 
-- **Добавить и заполнить** — новые заказы: выгрузка → импорт в БД → карточки в Битрикс → заявки из ФГИС →
-  заполнение карточек → статусы. Заявки, которые распарсены, но не заполнены, запрашиваются заново.
-- **Обновить статусы** — выгрузка → статус, история, сумма и транспортные задачи в карточках.
-  Галочка «Не скачивать заново» берёт последнюю выгрузку.
-- **Войти в ФГИС** — откроет Chrome; после входа на gisopvk.ru окно закроется само, cookies сохранятся.
-  Нужно, когда запуск остановился с «Нужен вход в ФГИС».
-- Вкладки **Данные** (сколько заказов на каком этапе, статусы в выгрузке) и **Журнал Битрикс**
-  (что и в какие карточки отправлено, ошибки, ссылки на карточки).
+- **Запуск** (Run):
+  - **Добавить и заполнить** (Add and fill): new orders — download → import into DB → create Bitrix cards →
+    fetch bids from ФГИС → fill cards → statuses → status history. Bids that were parsed but not filled are
+    requested again.
+  - **Обновить статусы** (Update statuses): download → status, history, amount and transport tasks in the
+    cards → status history. The «Не скачивать заново» checkbox reuses the latest full export.
+  - **Войти в ФГИС** (Log in to ФГИС): opens Chrome; after you log in to gisopvk.ru the window closes and the
+    cookies are saved. Needed when a run stops with «Нужен вход в ФГИС».
+- **Данные** (how many orders are at which stage, statuses in the export) and **Журнал Битрикс** (what was sent
+  to which cards, errors, card links).
+- **API ФГИС**, **Телеметрия**, **Выгрузки** — the read-only API tools described below.
 
-Запуск идёт отдельным процессом: закрытие вкладки его не прерывает.
+A run is a separate process (`pipeline.py`): closing the browser tab does not stop it.
 
-## То же из консоли
+## Same from the console
 
 ```powershell
-uv run login_fgis.py                    # вход в ФГИС (если просрочен)
-uv run pipeline.py add                  # новые заказы целиком
-uv run pipeline.py statuses             # статусы
+uv run login_fgis.py                    # log in to ФГИС (if the session expired); --check only checks it
+uv run pipeline.py add                  # new orders, full scenario
+uv run pipeline.py statuses             # statuses
 uv run pipeline.py statuses --skip-download
 ```
 
-Код выхода: 0 — успех, 3 — нужен вход в ФГИС, 1 — ошибка. Если шаг выполнен, но часть карточек или
-заявок не обработана (код шага 4, в UI — ⚠️), следующие шаги всё равно выполняются, а запуск
-завершается с ошибкой: подробности — в журнале запуска и во вкладке «Журнал Битрикс».
-Для ежедневного запуска статусов —
-Планировщик заданий Windows: программа `.venv\Scripts\python.exe`, аргументы `pipeline.py statuses`,
-рабочая папка — папка проекта.
+Exit codes: 0 — success, 3 — ФГИС login required, 1 — error. If a step finishes but some cards or bids were
+not processed (step exit code 4, ⚠️ in the UI), the next steps still run, but the whole run ends with code 1;
+details are in the run log and in the «Журнал Битрикс» tab.
 
-Отдельные шаги можно запускать как раньше, через `uv run` (с вопросами в консоли): `0_step0_get_orders.py`,
-`1_step0_1_import_to_db.py`, `new_2.1_sync_orders_transportation.py`, `1_step0_2.1_collects_bids.py`,
-`fill db.py`, `update_orders_daily.py`, `status_history.py`.
+Daily status update: Windows Task Scheduler, program `.venv\Scripts\python.exe`, arguments
+`pipeline.py statuses`, working directory = the project folder.
 
-Оба сценария последним шагом загружают историю статусов из выгрузки в таблицу `order_status_history`
-(`status_history.py`; таблица создаётся при первом запуске, повторная загрузка той же выгрузки
-ничего не дублирует). По ней считаются время на этапах и возвраты на доработку.
+Individual steps can still be run on their own via `uv run` (they ask questions in the console):
+`0_step0_get_orders.py`, `1_step0_1_import_to_db.py`, `new_2.1_sync_orders_transportation.py`,
+`1_step0_2.1_collects_bids.py`, `fill db.py`, `update_orders_daily.py`, `status_history.py`.
 
-Когда ФГИС пересоздаёт транспортирование, у заявки появляется новый ID, а старое уходит в служебную
-заявку со статусом old. Импорт переводит строку заявки (и её карточку) на новое транспортирование,
-сбрасывает «загружена/заполнена», чтобы карточку заполнили заново, а старый ID записывает в
-`replaced_transports` — отдельной заявкой и карточкой он не заводится.
+Both scenarios end by loading the status history from the export into the `order_status_history` table
+(`status_history.py`; the table is created on first run, reloading the same export adds no duplicates).
+Time spent at each stage and returns for rework are computed from it.
 
-Структура API ФГИС (поля эндпоинтов, какие sort/фильтры/include работают, время ответа) — `uv run api_probe.py` или кнопка «Исследовать API» на вкладке **API ФГИС**, только чтение; отчёт в `reports/api_probe_<время>/report.md` (там же скачать md/json/zip).
+When ФГИС re-creates a transportation, the bid gets a new transportation ID and the old one moves to a service
+record with status `old`. The import moves the bid's row (and its card) to the new transportation, resets the
+"loaded/filled" flags so the card is filled again, and records the old ID in `replaced_transports`; the old ID
+does not get its own row or card.
 
-Телеметрия (история точек ТС) — вкладка **Телеметрия** в UI или из консоли, только чтение:
+## Read-only ФГИС API tools
+
+**API structure** (endpoint fields, which sort/filter/include parameters work, response times):
+`uv run api_probe.py` or the «Исследовать API» button on the **API ФГИС** tab. Report:
+`reports/api_probe_<time>/report.md` (plus `report.json` and `samples/`; md/json/zip downloads in the UI).
+
+**Telemetry** (vehicle track points): the **Телеметрия** tab or the console:
 
 ```powershell
-uv run telemetry_download.py --from 2025-01-01 --out D:	elemetry_full --dry-run   # подсчёт
-uv run telemetry_download.py --from 2025-01-01 --out D:	elemetry_full             # выгрузка
+uv run telemetry_download.py --from 2025-01-01 --out D:\telemetry_full --dry-run   # count only
+uv run telemetry_download.py --from 2025-01-01 --out D:\telemetry_full             # download
 ```
 
-Точки — `telemetry_<время>.csv.gz` в папке, плюс `summary.csv` и `vehicles.csv`. Повторный запуск докачивает только недостающее (в т.ч. после истёкшего входа или остановки). Заменяет `telemetry_export.py` + `opvk-export.exe`: тот же API и те же окна, exe не нужен.
+Output in the `--out` folder (default `telemetry/`): points in `telemetry_<time>.csv.gz`, plus `summary.csv` and
+`vehicles.csv`. A repeated run downloads only what is missing (also after an expired login or a stop).
+It replaces `telemetry_export.py` + `opvk-export.exe`: same API and windows, no exe needed.
 
-Любые списки из API ФГИС — вкладка **Выгрузки**: все эндпоинты из корней API (водители — `/filterapi/v1/driver/`, транспортные задачи, рейсы, договоры, документы, справочники…) с поиском и отметками; выгружаются в `exports/<имя>_<время>/records.json` (как отдаёт API) и `records.csv` (Excel). Из консоли: `uv run api_export.py drivers` или `--target имя=https://gisopvk.ru/…/`, список эндпоинтов — `api_endpoints.json`, обновить из ФГИС — `--refresh-endpoints`. В git не попадает (личные данные).
+**List exports**: the **Выгрузки** tab lists every endpoint from the API roots (drivers —
+`/filterapi/v1/driver/`, transport tasks, trips, contracts, documents, reference lists…) with search and
+selection. Each export goes to `exports/<name>_<time>/records.json` (as returned by the API) and `records.csv`
+(for Excel). Console: `uv run api_export.py drivers` or `--target name=https://gisopvk.ru/…/`; built-in short
+names: `drivers`, `vehicles`, `driver_tasks`, `trip_reports`, `contracts_transportation`, `licenses`. The
+endpoint list is `api_endpoints.json`; `--refresh-endpoints` re-reads it from ФГИС into
+`reports/api_endpoints_live.json`. Exports contain personal data and are not committed.
 
-Тесты: `uv run pytest`.
+## Tests
 
-## Файлы
+```powershell
+uv run pytest
+```
 
-| Что | Где |
+`tests/test_import_one_per_bid.py` imports `1_step0_1_import_to_db.py`, which requires `DB_NAME`, `DB_USER` and
+`DB_PASSWORD` to be set (a filled `.env` or dummy values); no database connection is made.
+
+## Files
+
+| What | Where |
 |---|---|
-| Полная выгрузка заказов | `gisopvk_webapi_<дата>_<время>_1-<N>.jsonl.gz` в папке проекта (остаётся последняя) |
-| Распарсенные заявки, ждущие заполнения | `batch_*.json` в папке проекта |
-| Отработанные выгрузки и заявки | `archive/<ГГГГ-ММ-ДД>/`, удаляются через `ARCHIVE_KEEP_DAYS` (30) дней |
-| Журналы запусков | `logs/pipeline_*.log`, `logs/pipeline_state.json` |
-| Журнал вызовов Битрикс | `logs/audit_<скрипт>_<время>.jsonl` (одна строка — одно событие) |
+| Full order export | `gisopvk_webapi_<date>_<time>_1-<N>.jsonl.gz` in the project folder (only the latest is kept) |
+| Parsed bids waiting to be filled | `batch_*.json` in the project folder |
+| Processed exports and bids | `archive/<YYYY-MM-DD>/`, deleted after `ARCHIVE_KEEP_DAYS` (30) days |
+| Run logs | `logs/pipeline_*.log`, `logs/pipeline_state.json` |
+| Bitrix call log | `logs/audit_<script>_<time>.jsonl` (one line per event) |
 
-`.env`, cookies, выгрузки, заявки, архив и журналы в git не попадают (см. `.gitignore`).
+`.env`, cookies, exports, bids, archive, reports and logs are not committed (see `.gitignore`).
